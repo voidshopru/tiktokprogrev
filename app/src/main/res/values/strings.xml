@@ -1,0 +1,4 @@
+﻿<resources>
+    <string name="app_name">TikTok Warmup</string>
+    <string name="service_description">Автоматизация действий прогрева в TikTok</string>
+</resources>
