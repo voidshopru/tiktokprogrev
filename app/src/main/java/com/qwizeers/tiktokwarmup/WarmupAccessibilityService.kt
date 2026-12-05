@@ -1,4 +1,4 @@
-﻿package com.qwizeers.tiktokwarmup
+package com.qwizeers.tiktokwarmup
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Path
 import android.graphics.Rect
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -118,6 +117,7 @@ class WarmupAccessibilityService : AccessibilityService() {
     private val rBox = rx("(Добавить комментарий|Add comment)")
     private val rSend = rx("^(Отправить|Send|Post|Опубликовать)$")
     private val rReply = rx("^(Ответить|Reply)$")
+    private val rSearchIcon = rx("^(Поиск|Search|Искать|Найти)$")
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -293,18 +293,54 @@ class WarmupAccessibilityService : AccessibilityService() {
     }
 
     // ---------- Этапы ----------
-    private fun openSearch(kind: String) {
+    /** Пишет в лог, какие надписи сейчас видны на экране (чтобы подобрать подписи кнопок). */
+    private fun dumpLabels() {
+        val labels = LinkedHashSet<String>()
+        for (n in allNodes()) {
+            val t = n.text?.toString()?.trim() ?: ""
+            val d = n.contentDescription?.toString()?.trim() ?: ""
+            if (t.isNotEmpty() && t.length < 40) labels.add(t)
+            if (d.isNotEmpty() && d.length < 40) labels.add(d)
+            if (labels.size >= 30) break
+        }
+        log("Вижу на экране: " + labels.joinToString(" | "))
+    }
+
+    /** Открывает поиск в приложении, вводит запрос и запускает его. */
+    private fun searchQuery(): Boolean {
         val q = Cfg.str(this, "query", Cfg.DEF_QUERY)
-        val url = "https://www.tiktok.com/search/$kind?q=" + Uri.encode(q)
-        val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(i)
-        nap(6.0, 9.0)
+        log("Ищу: $q")
+        val icon = find(rSearchIcon).firstOrNull()
+        if (icon == null) {
+            log("Ошибка: не нашёл кнопку поиска")
+            dumpLabels()
+            return false
+        }
+        click(icon)
+        nap(2.0, 3.0)
+        if (!typeText(q)) {
+            log("Ошибка: не нашёл поле поиска")
+            dumpLabels()
+            return false
+        }
+        nap(1.0, 2.0)
+        val go = find(rSearchIcon).firstOrNull()
+        if (go != null) {
+            click(go)
+        } else if (Build.VERSION.SDK_INT >= 30) {
+            inputNode()?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        } else {
+            log("Ошибка: не нашёл кнопку запуска поиска")
+            dumpLabels()
+            return false
+        }
+        nap(5.0, 8.0)
+        return true
     }
 
     private fun stageFollow() {
         step = "Подписки"
         log("Этап: подписки")
-        openSearch("user")
         find(rUsersTab).firstOrNull()?.let {
             click(it)
             nap(2.0, 3.0)
@@ -387,9 +423,12 @@ class WarmupAccessibilityService : AccessibilityService() {
 
     private fun stageVideos() {
         log("Этап: видео")
-        openSearch("video")
-        find(rVideosTab).firstOrNull()?.let {
-            click(it)
+        val vt = find(rVideosTab).firstOrNull()
+        if (vt == null) {
+            log("Шаг пропущен: нет вкладки «Видео»")
+            dumpLabels()
+        } else {
+            click(vt)
             nap(2.0, 3.0)
         }
         val m = resources.displayMetrics
@@ -435,6 +474,7 @@ class WarmupAccessibilityService : AccessibilityService() {
             val launch = packageManager.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (launch != null) startActivity(launch)
             nap(5.0, 7.0)
+            if (!searchQuery()) return
             if (can("follow")) stageFollow()
             stageVideos()
             log("Готово")
