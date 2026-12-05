@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -192,6 +194,13 @@ class MainActivity : AppCompatActivity() {
         pages = listOf(homePage(), settingsPage(), logPage())
         pages.forEach { frame.addView(it, FrameLayout.LayoutParams(-1, -1)) }
         root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.put(
+            tv("Нужна помощь? Спросить Claude ›", 13f, GR, true).apply {
+                gravity = Gravity.CENTER
+                setOnClickListener { askClaude() }
+            },
+            0, 40
+        )
 
         root.put(View(this).apply { setBackgroundColor(LN) }, 0, 1)
         val nav = LinearLayout(this).apply {
@@ -396,6 +405,29 @@ class MainActivity : AppCompatActivity() {
             s.startWarmup()
         }
         refresh()
+    }
+
+    /** Копирует отчёт (лог, телефон, счётчики) в буфер и открывает чат Claude с готовым вопросом. */
+    private fun askClaude() {
+        val log = WarmupAccessibilityService.logLines.toList().takeLast(60)
+        val svc = if (WarmupAccessibilityService.instance == null) "выключена" else "включена"
+        val today = Cfg.actions.joinToString(", ") { "$it: ${Cfg.count(this, it)}/${Cfg.limit(this, it)}" }
+        val report = "Приложение TikTok Warmup (com.qwizeers.tiktokwarmup)\n" +
+            "Телефон: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
+            "Служба специальных возможностей: $svc\n" +
+            "Сегодня: $today\n\n" +
+            "Лог (последние строки):\n" + (if (log.isEmpty()) "(пусто)" else log.joinToString("\n"))
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("report", report))
+        Toast.makeText(this, "Лог скопирован. Вставьте его в чат", Toast.LENGTH_LONG).show()
+        val q = "Помоги мне разобраться в приложении TikTok Warmup " +
+            "(Android, Kotlin, служба специальных возможностей). " +
+            "Сейчас вставлю лог приложения и опишу проблему."
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai/new?q=" + Uri.encode(q))))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Не удалось открыть ссылку", Toast.LENGTH_LONG).show()
+        }
     }
 
     // ---------- Обновление экрана ----------
