@@ -113,13 +113,14 @@ class WarmupAccessibilityService : AccessibilityService() {
     private val rUsersTab = rx("^(Аккаунты|Users|Accounts)$")
     private val rFollow = rx("^(Подписаться|Follow)( .*)?$")
     private val rShare = rx("(Поделиться|Share)")
-    private val rCopy = rx("(Копировать ссылку|Copy link)")
-    private val rRepost = rx("^(Репост|Repost)$")
+    private val rCopy = rx("(Копировать ссылку|Скопировать ссылку|Copy link)")
+    private val rRepost = rx("^(Репост|Repost)( .*)?$|Репостнуть")
     private val rRepostConfirm = rx("^(Репостить|Репост|Repost|Опубликовать)$")
     private val rComments = rx("(Читать или добавить комментар|Read or add comment|комментари|comments?)")
     private val rBox = rx("(Добавить комментарий|Add comment)")
     private val rSend = rx("^(Отправить|Send|Post|Опубликовать)( .*)?$|(Отправить комментарий|Post comment)")
     private val rReply = rx("^(Ответить|Reply)$")
+    private val rLike = rx("^(Нравится|Лайк|Like|Поставить лайк)([ .,:].*)?$")
 
     // Шанс (в %) выполнить действие на каждом видео. Лимиты дня всё равно действуют.
     private val chFollow = 70
@@ -233,7 +234,15 @@ class WarmupAccessibilityService : AccessibilityService() {
             out.add(n)
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
-        walk(rootInActiveWindow, 0)
+        var any = false
+        for (w in windows) {
+            if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            val r = w.root ?: continue
+            if (r.packageName?.toString() != pkg) continue
+            any = true
+            walk(r, 0)
+        }
+        if (!any) walk(rootInActiveWindow, 0)
         return out
     }
 
@@ -282,9 +291,12 @@ class WarmupAccessibilityService : AccessibilityService() {
 
     private fun imeShown(): Boolean = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
-    private fun inputNode(): AccessibilityNodeInfo? =
-        rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: allNodes().firstOrNull { it.isEditable }
+    private fun inputNode(): AccessibilityNodeInfo? {
+        val all = allNodes()
+        return all.firstOrNull { it.isEditable && it.isFocused }
+            ?: all.firstOrNull { it.isFocused && it.className?.toString()?.contains("EditText") == true }
+            ?: all.firstOrNull { it.isEditable }
+    }
 
     private fun setText(n: AccessibilityNodeInfo, t: String) {
         val a = Bundle()
@@ -326,6 +338,37 @@ class WarmupAccessibilityService : AccessibilityService() {
             inputNode()?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
         nap(1.0, 1.8)
+    }
+
+    private fun tapNode(n: AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        tap(r.exactCenterX(), r.exactCenterY())
+        return true
+    }
+
+    private fun doubleTap(x: Float, y: Float) {
+        val b = GestureDescription.Builder()
+        b.addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0L, 40L))
+        b.addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x + 2f, y + 2f) }, 110L, 40L))
+        gesture(b.build())
+    }
+
+    /** Лог правой панели видео: положение (в % высоты экрана) и подпись кнопок; * = кликабельно. */
+    private fun dumpRight(title: String) {
+        val m = resources.displayMetrics
+        val parts = ArrayList<String>()
+        for (n in allNodes()) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.width() <= 0 || r.centerX() <= m.widthPixels * 0.75) continue
+            val label = (n.contentDescription?.toString() ?: n.text?.toString() ?: "").trim()
+            if (!n.isClickable && label.isEmpty()) continue
+            parts.add("${r.centerY() * 100 / m.heightPixels}%:" + label.take(25) + (if (n.isClickable) "*" else ""))
+            if (parts.size >= 14) break
+        }
+        log("$title: " + parts.joinToString(" | "))
     }
 
     /** Пишет в лог, какие надписи сейчас видны на экране (чтобы подобрать подписи кнопок). */
@@ -437,14 +480,37 @@ class WarmupAccessibilityService : AccessibilityService() {
             dumpOnce("follow", "нет кнопки «Подписаться» (возможно, уже подписаны)")
             return
         }
-        click(f)
+        if (!tapNode(f)) return
+        nap(1.5, 2.5)
+        if (!inVideo()) back() // случайно открыли профиль
+        if (find(rFollow).any { !it.isEditable }) {
+            click(f)
+            nap(1.5, 2.5)
+            if (!inVideo()) back()
+        }
+        if (find(rFollow).any { !it.isEditable }) {
+            if (dumped.add("followfail")) {
+                log("Подписка не сработала: кнопка «Подписаться» осталась")
+                dumpRight("Правая панель")
+            }
+            return
+        }
         done("follow")
     }
 
     private fun doLike() {
         if (!can("like")) return
+        val node = pickRight(find(rLike).filter { !it.isEditable })
+        if (node != null && tapNode(node)) {
+            done("like")
+            return
+        }
+        if (dumped.add("likebtn")) {
+            log("Кнопка лайка не найдена, ставлю двойным тапом")
+            dumpRight("Правая панель")
+        }
         val m = resources.displayMetrics
-        tap(m.widthPixels / 2f, m.heightPixels / 2f, 2)
+        doubleTap(m.widthPixels * 0.45f, m.heightPixels * 0.45f)
         done("like")
     }
 
@@ -461,10 +527,15 @@ class WarmupAccessibilityService : AccessibilityService() {
 
     /** Ищет пункт в нижней панели «Поделиться»; если не виден, листает ряд влево. */
     private fun shareItem(pat: Regex): AccessibilityNodeInfo? {
-        repeat(3) {
-            find(pat).firstOrNull()?.let { return it }
+        find(pat).firstOrNull()?.let { return it }
+        if (dumped.add("sheet")) {
+            log("Пункт панели «Поделиться» не найден сразу")
+            dumpLabels()
+        }
+        repeat(2) {
             swipeSheetLeft()
             nap(0.8, 1.4)
+            find(pat).firstOrNull()?.let { return it }
         }
         return null
     }
@@ -579,6 +650,7 @@ class WarmupAccessibilityService : AccessibilityService() {
             nap(2.0, 3.0)
         }
         if (!openFirstVideo()) return
+        dumpRight("Правая панель")
 
         val total = Cfg.int(this, "videos", 40)
         for (i in 0 until total) {
@@ -591,9 +663,12 @@ class WarmupAccessibilityService : AccessibilityService() {
             runStep(chRepost) { doRepost() }
             runStep(chComment) { doComments() }
             if (!inVideo()) {
-                log("Ошибка: вышли из видео, останавливаюсь")
-                dumpLabels()
-                return
+                back()
+                if (!inVideo()) {
+                    log("Ошибка: вышли из видео, останавливаюсь")
+                    dumpLabels()
+                    return
+                }
             }
             swipeUp(false)
             if ((i + 1) % 8 == 0) {
